@@ -119,7 +119,7 @@ class ChatServiceTest {
         when(repo.searchPublishedByKeywords(
                 eq(ArticleStatus.PUBLISHED),
                 eq(1L),
-                any(), any(), any(),
+                anyString(), anyString(), anyString(),
                 any(Pageable.class)))
                 .thenReturn(List.of(hit));
 
@@ -138,7 +138,12 @@ class ChatServiceTest {
 
         assertEquals(1, results.size());
         verify(repo, times(1)).searchPublishedByKeywords(
-                eq(ArticleStatus.PUBLISHED), eq(1L), any(), any(), any(), any(Pageable.class));
+                eq(ArticleStatus.PUBLISHED), eq(1L), anyString(), anyString(), anyString(), any(Pageable.class));
+
+        // Single-keyword query with null currentArticleId must still pass non-null parameters.
+        findMethod.invoke(service, "Summarize this article", null, null);
+        verify(repo, times(1)).searchPublishedByKeywords(
+                eq(ArticleStatus.PUBLISHED), eq(-1L), eq("summarize"), eq("summarize"), eq("summarize"), any(Pageable.class));
 
         Method escapeMethod = ChatService.class.getDeclaredMethod("escapeDelimiter", String.class);
         escapeMethod.setAccessible(true);

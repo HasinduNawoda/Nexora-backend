@@ -212,13 +212,14 @@ public class ChatService {
             return List.of();
         }
 
+        long excludeId = currentArticleId != null ? currentArticleId : -1L;
         String kw1 = keywords.get(0);
-        String kw2 = keywords.size() > 1 ? keywords.get(1) : null;
-        String kw3 = keywords.size() > 2 ? keywords.get(2) : null;
+        String kw2 = keywords.size() > 1 ? keywords.get(1) : kw1;
+        String kw3 = keywords.size() > 2 ? keywords.get(2) : kw1;
 
         List<Article> candidates = articleRepository.searchPublishedByKeywords(
                 ArticleStatus.PUBLISHED,
-                currentArticleId,
+                excludeId,
                 kw1,
                 kw2,
                 kw3,

@@ -22,20 +22,20 @@ public interface ArticleRepository extends JpaRepository<Article, Long> {
     List<Article> findTop5ByStatusOrderByDateDescIdDesc(ArticleStatus status);
 
     @Query("SELECT a FROM Article a WHERE a.status = :status " +
-            "AND (:excludeId IS NULL OR a.id <> :excludeId) " +
+            "AND a.id <> :excludeId " +
             "AND (" +
-            "  (:kw1 IS NOT NULL AND (LOWER(a.title) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
-            "    OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
-            "    OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw1, '%')))) " +
-            "  OR (:kw2 IS NOT NULL AND (LOWER(a.title) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
-            "    OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
-            "    OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw2, '%')))) " +
-            "  OR (:kw3 IS NOT NULL AND (LOWER(a.title) LIKE LOWER(CONCAT('%', :kw3, '%')) " +
-            "    OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw3, '%')) " +
-            "    OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw3, '%'))))" +
+            "  LOWER(a.title) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
+            "  OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
+            "  OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
+            "  OR LOWER(a.title) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
+            "  OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
+            "  OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
+            "  OR LOWER(a.title) LIKE LOWER(CONCAT('%', :kw3, '%')) " +
+            "  OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw3, '%')) " +
+            "  OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw3, '%'))" +
             ") ORDER BY a.date DESC, a.id DESC")
     List<Article> searchPublishedByKeywords(@Param("status") ArticleStatus status,
-                                            @Param("excludeId") Long excludeId,
+                                            @Param("excludeId") long excludeId,
                                             @Param("kw1") String kw1,
                                             @Param("kw2") String kw2,
                                             @Param("kw3") String kw3,
