@@ -14,7 +14,14 @@ public interface ArticleRepository extends JpaRepository<Article, Long> {
 
     Optional<Article> findBySlugAndStatus(String slug, ArticleStatus status);
 
+    List<Article> findByStatus(ArticleStatus status);
+
     List<Article> findByTitleContainingIgnoreCaseOrContentContainingIgnoreCase(String title, String content);
+
+    @Query("SELECT a FROM Article a WHERE a.status = :status " +
+            "AND (LOWER(a.title) LIKE LOWER(CONCAT('%', :query, '%')) " +
+            "OR LOWER(a.content) LIKE LOWER(CONCAT('%', :query, '%')))")
+    List<Article> searchByStatusAndQuery(@Param("status") ArticleStatus status, @Param("query") String query);
 
     List<Article> findByCategoriesId(Long categoryId);
 

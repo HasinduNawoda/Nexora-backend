@@ -1,17 +1,22 @@
 package com.nexora.backend.config;
 
 import com.nexora.backend.security.JwtFilter;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
+
+import java.io.IOException;
 
 @Configuration
 public class SecurityConfig {
@@ -27,28 +32,20 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    // TEMPORARY DIAGNOSTIC: writes the real reason a request was rejected
-    // (captured by JwtFilter as the "auth_error" request attribute) into the
-    // response body, instead of Spring Security's default blank 401/403.
-    // Safe to revert once the root cause is confirmed.
-    private void writeAuthError(jakarta.servlet.http.HttpServletRequest request,
-                                 jakarta.servlet.http.HttpServletResponse response,
-                                 int status) throws java.io.IOException {
-        Object reason = request.getAttribute("auth_error");
+    private void writeAuthError(HttpServletResponse response, int status, String message) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json");
-        String message = reason != null ? reason.toString() : "Unauthorized";
-        response.getWriter().write("{\"error\":\"" + message.replace("\"", "'") + "\"}");
+        response.getWriter().write("{\"error\":\"" + message + "\"}");
     }
 
     @Bean
     public AuthenticationEntryPoint authenticationEntryPoint() {
-        return (request, response, authException) -> writeAuthError(request, response, 401);
+        return (request, response, authException) -> writeAuthError(response, 401, "Unauthorized");
     }
 
     @Bean
     public AccessDeniedHandler accessDeniedHandler() {
-        return (request, response, accessDeniedException) -> writeAuthError(request, response, 403);
+        return (request, response, accessDeniedException) -> writeAuthError(response, 403, "Forbidden");
     }
 
     @Bean
@@ -57,6 +54,12 @@ public class SecurityConfig {
                 .cors(cors -> {})
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .headers(headers -> headers
+                        .contentTypeOptions(Customizer.withDefaults())
+                        .frameOptions(frame -> frame.deny())
+                        .referrerPolicy(referrer -> referrer
+                                .policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
+                )
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(authenticationEntryPoint())
                         .accessDeniedHandler(accessDeniedHandler())
@@ -69,6 +72,23 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/articles/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/categories/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/admin/gmail/callback").permitAll()
+                        // Decoy honeypot endpoints that trap automated scanners before quarantine
+                        .requestMatchers(
+                                "/wp-login.php",
+                                "/wp-admin",
+                                "/wp-admin/**",
+                                "/.env",
+                                "/.git/config",
+                                "/xmlrpc.php",
+                                "/phpmyadmin",
+                                "/phpmyadmin/**",
+                                "/api/login",
+                                "/api/v1/auth/login",
+                                "/api/users/login",
+                                "/api/admin/config",
+                                "/actuator/env",
+                                "/actuator/heapdump"
+                        ).permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);

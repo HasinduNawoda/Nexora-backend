@@ -1,11 +1,15 @@
 package com.nexora.backend.controller;
 
 import com.nexora.backend.entity.Article;
+import com.nexora.backend.entity.ArticleStatus;
 import com.nexora.backend.entity.Category;
 import com.nexora.backend.repository.ArticleRepository;
 import com.nexora.backend.repository.CategoryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import jakarta.validation.Valid;
 
@@ -17,11 +21,18 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/articles")
 public class ArticleController {
 
+    private static final int MAX_SEARCH_QUERY_LENGTH = 200;
+
     @Autowired
     private ArticleRepository articleRepository;
 
     @Autowired
     private CategoryRepository categoryRepository;
+
+    private boolean isAuthenticatedAdmin() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken);
+    }
 
     // The frontend only sends {id} placeholders for categories, not full
     // Category objects, so we re-resolve them to the real managed entities
@@ -39,21 +50,38 @@ public class ArticleController {
     }
     @GetMapping("/search")
     public List<Article> searchArticles(@RequestParam String query) {
-        return articleRepository.findByTitleContainingIgnoreCaseOrContentContainingIgnoreCase(query, query);
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        String trimmed = query.trim();
+        if (trimmed.length() > MAX_SEARCH_QUERY_LENGTH) {
+            trimmed = trimmed.substring(0, MAX_SEARCH_QUERY_LENGTH);
+        }
+        if (isAuthenticatedAdmin()) {
+            return articleRepository.findByTitleContainingIgnoreCaseOrContentContainingIgnoreCase(trimmed, trimmed);
+        }
+        return articleRepository.searchByStatusAndQuery(ArticleStatus.PUBLISHED, trimmed);
     }
 
-    // GET all articles
+    // GET all articles (public callers receive only PUBLISHED articles; authenticated admins see drafts too)
     @GetMapping
     public List<Article> getAllArticles() {
-        return articleRepository.findAll();
+        if (isAuthenticatedAdmin()) {
+            return articleRepository.findAll();
+        }
+        return articleRepository.findByStatus(ArticleStatus.PUBLISHED);
     }
 
-    // GET one article by slug
+    // GET one article by slug (unpublished drafts are hidden from unauthenticated callers)
     @GetMapping("/{slug}")
     public ResponseEntity<Article> getArticleBySlug(@PathVariable String slug) {
-        return articleRepository.findBySlug(slug)
+        var found = isAuthenticatedAdmin()
+                ? articleRepository.findBySlug(slug)
+                : articleRepository.findBySlugAndStatus(slug, ArticleStatus.PUBLISHED);
+        return found
                 .map(article -> {
-                    article.setViews(article.getViews() + 1); // increment view count
+                    long currentViews = article.getViews() != null ? article.getViews() : 0L;
+                    article.setViews(currentViews + 1); // increment view count
                     articleRepository.save(article);
                     return ResponseEntity.ok(article);
                 })

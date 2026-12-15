@@ -29,9 +29,7 @@ public class JwtFilter extends OncePerRequestFilter {
 
         String authHeader = request.getHeader("Authorization");
 
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            request.setAttribute("auth_error", "No Authorization header sent to the backend");
-        } else {
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring(7);
             try {
                 if (jwtUtil.isTokenValid(token)) {
@@ -41,11 +39,9 @@ public class JwtFilter extends OncePerRequestFilter {
                             new UsernamePasswordAuthenticationToken(username, null, Collections.emptyList());
 
                     SecurityContextHolder.getContext().setAuthentication(authToken);
-                } else {
-                    request.setAttribute("auth_error", "Token failed validation (isTokenValid returned false)");
                 }
-            } catch (Exception e) {
-                request.setAttribute("auth_error", "Token parsing threw: " + e.getClass().getSimpleName() + " - " + e.getMessage());
+            } catch (Exception ignored) {
+                SecurityContextHolder.clearContext();
             }
         }
 
