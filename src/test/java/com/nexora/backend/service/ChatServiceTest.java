@@ -10,7 +10,6 @@ import com.nexora.backend.exception.ChatServiceException;
 import com.nexora.backend.exception.RateLimitExceededException;
 import com.nexora.backend.repository.ArticleRepository;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 
 import java.lang.reflect.Method;
@@ -117,10 +116,10 @@ class ChatServiceTest {
         hit.setStatus(ArticleStatus.PUBLISHED);
 
         when(repo.searchPublishedByKeywords(
-                eq(ArticleStatus.PUBLISHED),
+                eq("PUBLISHED"),
                 eq(1L),
-                anyString(), anyString(), anyString(),
-                any(Pageable.class)))
+                anyString(),
+                eq(10)))
                 .thenReturn(List.of(hit));
 
         ChatService service = new ChatService(repo, objectMapper, "test-key", "gemini-3.5-flash-lite");
@@ -131,19 +130,19 @@ class ChatServiceTest {
 
         List<?> results = (List<?>) findMethod.invoke(
                 service,
-                "Tell me about quantum neural chips architecture",
+                "Tell me about C++ quantum & neural chips!",
                 null,
                 1L
         );
 
         assertEquals(1, results.size());
         verify(repo, times(1)).searchPublishedByKeywords(
-                eq(ArticleStatus.PUBLISHED), eq(1L), anyString(), anyString(), anyString(), any(Pageable.class));
+                eq("PUBLISHED"), eq(1L), eq("quantum | neural | chips"), eq(10));
 
-        // Single-keyword query with null currentArticleId must still pass non-null parameters.
+        // Single-keyword query with null currentArticleId must pass -1L and clean tsQuery.
         findMethod.invoke(service, "Summarize this article", null, null);
         verify(repo, times(1)).searchPublishedByKeywords(
-                eq(ArticleStatus.PUBLISHED), eq(-1L), eq("summarize"), eq("summarize"), eq("summarize"), any(Pageable.class));
+                eq("PUBLISHED"), eq(-1L), eq("summarize"), eq(10));
 
         Method escapeMethod = ChatService.class.getDeclaredMethod("escapeDelimiter", String.class);
         escapeMethod.setAccessible(true);

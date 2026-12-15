@@ -7,7 +7,7 @@ public class ChatHistoryItem {
     @Size(max = 20, message = "Role is too long")
     private String role;
 
-    @Size(max = 2000, message = "History item text is too long")
+    @Size(max = 1000, message = "History item text must be under 1000 characters")
     private String text;
 
     public ChatHistoryItem() {

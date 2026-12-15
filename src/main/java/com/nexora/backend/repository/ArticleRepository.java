@@ -2,7 +2,6 @@ package com.nexora.backend.repository;
 
 import com.nexora.backend.entity.Article;
 import com.nexora.backend.entity.ArticleStatus;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -21,23 +20,18 @@ public interface ArticleRepository extends JpaRepository<Article, Long> {
 
     List<Article> findTop5ByStatusOrderByDateDescIdDesc(ArticleStatus status);
 
-    @Query("SELECT a FROM Article a WHERE a.status = :status " +
+    /**
+     * Indexed PostgreSQL full-text search using the article.search_vector tsvector column + GIN index.
+     */
+    @Query(value = "SELECT * FROM article a " +
+            "WHERE a.status = :status " +
             "AND a.id <> :excludeId " +
-            "AND (" +
-            "  LOWER(a.title) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
-            "  OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
-            "  OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw1, '%')) " +
-            "  OR LOWER(a.title) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
-            "  OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
-            "  OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw2, '%')) " +
-            "  OR LOWER(a.title) LIKE LOWER(CONCAT('%', :kw3, '%')) " +
-            "  OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(CONCAT('%', :kw3, '%')) " +
-            "  OR LOWER(a.content) LIKE LOWER(CONCAT('%', :kw3, '%'))" +
-            ") ORDER BY a.date DESC, a.id DESC")
-    List<Article> searchPublishedByKeywords(@Param("status") ArticleStatus status,
+            "AND a.search_vector @@ to_tsquery('english', :tsQuery) " +
+            "ORDER BY ts_rank(a.search_vector, to_tsquery('english', :tsQuery)) DESC, a.date DESC, a.id DESC " +
+            "LIMIT :limit",
+            nativeQuery = true)
+    List<Article> searchPublishedByKeywords(@Param("status") String status,
                                             @Param("excludeId") long excludeId,
-                                            @Param("kw1") String kw1,
-                                            @Param("kw2") String kw2,
-                                            @Param("kw3") String kw3,
-                                            Pageable pageable);
+                                            @Param("tsQuery") String tsQuery,
+                                            @Param("limit") int limit);
 }

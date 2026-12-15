@@ -12,6 +12,8 @@ public class ChatRequest {
     @Size(max = 1500, message = "Message must be under 1500 characters")
     private String message;
 
+    private Long articleId;
+
     @Size(max = 200, message = "Invalid article slug")
     private String articleSlug;
 
@@ -19,7 +21,7 @@ public class ChatRequest {
     private String highlightedText;
 
     @Valid
-    @Size(max = 20, message = "History limit exceeded")
+    @Size(max = 10, message = "History limit exceeded")
     private List<ChatHistoryItem> history = new ArrayList<>();
 
     public String getMessage() {
@@ -28,6 +30,14 @@ public class ChatRequest {
 
     public void setMessage(String message) {
         this.message = message;
+    }
+
+    public Long getArticleId() {
+        return articleId;
+    }
+
+    public void setArticleId(Long articleId) {
+        this.articleId = articleId;
     }
 
     public String getArticleSlug() {
