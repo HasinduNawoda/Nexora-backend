@@ -29,7 +29,7 @@ class ChatServiceTest {
     @Test
     void chatThrowsServiceUnavailableWhenApiKeyMissing() {
         ArticleRepository repo = mock(ArticleRepository.class);
-        ChatService service = new ChatService(repo, objectMapper, "", "gemini-2.5-flash");
+        ChatService service = new ChatService(repo, objectMapper, "", "gemini-3.5-flash-lite");
 
         ChatRequest request = new ChatRequest();
         request.setMessage("What is Nexora?");
@@ -41,7 +41,7 @@ class ChatServiceTest {
     @Test
     void parseGeminiResponseExtractsNexoraAndSafeWebSources() throws Exception {
         ArticleRepository repo = mock(ArticleRepository.class);
-        ChatService service = new ChatService(repo, objectMapper, "test-key", "gemini-2.5-flash");
+        ChatService service = new ChatService(repo, objectMapper, "test-key", "gemini-3.5-flash-lite");
 
         Method toSnapshot = ChatService.class.getDeclaredMethod("toSnapshot", Article.class, long.class);
         toSnapshot.setAccessible(true);
@@ -123,7 +123,7 @@ class ChatServiceTest {
                 any(Pageable.class)))
                 .thenReturn(List.of(hit));
 
-        ChatService service = new ChatService(repo, objectMapper, "test-key", "gemini-2.5-flash");
+        ChatService service = new ChatService(repo, objectMapper, "test-key", "gemini-3.5-flash-lite");
 
         Method findMethod = ChatService.class.getDeclaredMethod(
                 "findRelevantOtherArticles", String.class, String.class, Long.class);
@@ -164,5 +164,25 @@ class ChatServiceTest {
             limiter.checkAllowed("10.0.0." + i);
         }
         assertThrows(RateLimitExceededException.class, () -> limiter.checkAllowed("10.0.1.99"));
+    }
+
+    @Test
+    void buildGeminiRequestBodyIncludesOrOmitsSearchToolCleanly() throws Exception {
+        ArticleRepository repo = mock(ArticleRepository.class);
+        ChatService service = new ChatService(repo, objectMapper, "test-key", "gemini-3.5-flash-lite");
+
+        ChatRequest req = new ChatRequest();
+        req.setMessage("Summarize this article");
+
+        Method buildMethod = ChatService.class.getDeclaredMethod(
+                "buildGeminiRequestBody", String.class, ChatRequest.class, boolean.class);
+        buildMethod.setAccessible(true);
+
+        JsonNode withSearch = objectMapper.readTree((String) buildMethod.invoke(service, "sys", req, true));
+        assertTrue(withSearch.has("tools"));
+        assertTrue(withSearch.get("tools").get(0).has("google_search"));
+
+        JsonNode withoutSearch = objectMapper.readTree((String) buildMethod.invoke(service, "sys", req, false));
+        assertFalse(withoutSearch.has("tools"));
     }
 }

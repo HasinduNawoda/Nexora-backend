@@ -57,6 +57,7 @@ public class ChatService {
     private static final int MAX_HISTORY_ITEM_CHARS = 1000;
     private static final int MAX_WEB_SOURCES = 6;
     private static final long ARTICLE_CACHE_TTL_MS = 30_000L;
+    private static final long SEARCH_COOLDOWN_MS = 5 * 60_000L;
     private static final int MAX_CACHED_ARTICLES = 100;
     private static final int MAX_CONCURRENT_GEMINI_CALLS = 30;
 
@@ -105,16 +106,17 @@ public class ChatService {
     private final Semaphore geminiBulkhead = new Semaphore(MAX_CONCURRENT_GEMINI_CALLS);
     private final ConcurrentHashMap<String, ArticleSnapshot> articleCache = new ConcurrentHashMap<>();
     private volatile RecentCache recentArticlesCache;
+    private volatile long searchCooldownUntilMs = 0L;
 
     public ChatService(
             ArticleRepository articleRepository,
             ObjectMapper objectMapper,
             @Value("${gemini.api-key:}") String apiKey,
-            @Value("${gemini.model:gemini-2.5-flash}") String model) {
+            @Value("${gemini.model:gemini-3.5-flash-lite}") String model) {
         this.articleRepository = articleRepository;
         this.objectMapper = objectMapper;
         this.apiKey = apiKey != null ? apiKey.trim() : "";
-        this.model = (model != null && !model.isBlank()) ? model.trim() : "gemini-2.5-flash";
+        this.model = (model != null && !model.isBlank()) ? model.trim() : "gemini-3.5-flash-lite";
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -148,8 +150,7 @@ public class ChatService {
                 request.getHighlightedText()
         );
 
-        String requestJson = buildGeminiRequestBody(systemPrompt, request);
-        JsonNode responseJson = callGeminiApiWithBulkhead(requestJson);
+        JsonNode responseJson = callGeminiWithSearchFallback(systemPrompt, request);
 
         return parseGeminiResponse(
                 responseJson,
@@ -352,7 +353,27 @@ public class ChatService {
         return sb.toString();
     }
 
-    private String buildGeminiRequestBody(String systemPrompt, ChatRequest request) {
+    private JsonNode callGeminiWithSearchFallback(String systemPrompt, ChatRequest request) {
+        long now = System.currentTimeMillis();
+        boolean trySearchTool = now >= searchCooldownUntilMs;
+
+        if (trySearchTool) {
+            try {
+                return callGeminiApiWithBulkhead(buildGeminiRequestBody(systemPrompt, request, true));
+            } catch (ChatServiceException ex) {
+                if (ex.getStatus() != HttpStatus.TOO_MANY_REQUESTS) {
+                    throw ex;
+                }
+                // Free-tier projects may reject google_search grounding with 429; fall back cleanly.
+                searchCooldownUntilMs = System.currentTimeMillis() + SEARCH_COOLDOWN_MS;
+                log.info("Google Search grounding unavailable (429); falling back to plain Gemini for 5 minutes.");
+            }
+        }
+
+        return callGeminiApiWithBulkhead(buildGeminiRequestBody(systemPrompt, request, false));
+    }
+
+    private String buildGeminiRequestBody(String systemPrompt, ChatRequest request, boolean includeSearchTool) {
         ObjectNode root = objectMapper.createObjectNode();
 
         ObjectNode systemInstruction = root.putObject("systemInstruction");
@@ -389,8 +410,10 @@ public class ChatService {
         currentTurn.put("role", "user");
         currentTurn.putArray("parts").addObject().put("text", userTurn.toString());
 
-        ArrayNode tools = root.putArray("tools");
-        tools.addObject().putObject("google_search");
+        if (includeSearchTool) {
+            ArrayNode tools = root.putArray("tools");
+            tools.addObject().putObject("google_search");
+        }
 
         ObjectNode generationConfig = root.putObject("generationConfig");
         generationConfig.put("temperature", 0.4);
@@ -445,10 +468,11 @@ public class ChatService {
             throw new ChatServiceException(HttpStatus.GATEWAY_TIMEOUT, "Ema timed out while thinking. Please try again.");
         } catch (IOException e) {
             log.warn("Gemini network error: {}", e.getMessage());
-            throw new ChatServiceException(HttpStatus.BAD_GATEWAY, "Could not reach Gemini right now. Please try again.");
+            throw new ChatServiceException(HttpStatus.SERVICE_UNAVAILABLE, "Could not reach Gemini right now. Please try again.");
         }
 
         if (response.statusCode() == 429) {
+            log.warn("Gemini API returned 429 body={}", truncateForLog(response.body()));
             throw new ChatServiceException(
                     HttpStatus.TOO_MANY_REQUESTS,
                     "Ema is handling a lot of questions right now. Please try again in a few seconds."
@@ -457,7 +481,7 @@ public class ChatService {
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             log.warn("Gemini API returned status {} body={}", response.statusCode(), truncateForLog(response.body()));
             throw new ChatServiceException(
-                    HttpStatus.BAD_GATEWAY,
+                    HttpStatus.SERVICE_UNAVAILABLE,
                     "Ema ran into a temporary issue connecting to Gemini. Please try again."
             );
         }
@@ -465,7 +489,7 @@ public class ChatService {
         try {
             return objectMapper.readTree(response.body());
         } catch (IOException e) {
-            throw new ChatServiceException(HttpStatus.BAD_GATEWAY, "Received an invalid response from Gemini.");
+            throw new ChatServiceException(HttpStatus.SERVICE_UNAVAILABLE, "Received an invalid response from Gemini.");
         }
     }
 
@@ -475,7 +499,7 @@ public class ChatService {
             Map<String, ArticleSnapshot> knownPublishedBySlug) {
         JsonNode candidates = root.path("candidates");
         if (!candidates.isArray() || candidates.isEmpty()) {
-            throw new ChatServiceException(HttpStatus.BAD_GATEWAY, "Ema could not generate an answer for that question.");
+            throw new ChatServiceException(HttpStatus.SERVICE_UNAVAILABLE, "Ema could not generate an answer for that question.");
         }
 
         JsonNode candidate = candidates.get(0);
@@ -494,7 +518,7 @@ public class ChatService {
         }
 
         if (rawText.isEmpty()) {
-            throw new ChatServiceException(HttpStatus.BAD_GATEWAY, "Ema returned an empty response. Please rephrase and try again.");
+            throw new ChatServiceException(HttpStatus.SERVICE_UNAVAILABLE, "Ema returned an empty response. Please rephrase and try again.");
         }
 
         String rawReply = rawText.toString().trim();
