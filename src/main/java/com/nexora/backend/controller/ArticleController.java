@@ -5,16 +5,21 @@ import com.nexora.backend.entity.ArticleStatus;
 import com.nexora.backend.entity.Category;
 import com.nexora.backend.repository.ArticleRepository;
 import com.nexora.backend.repository.CategoryRepository;
+import com.nexora.backend.security.ClientIpUtils;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
-import jakarta.validation.Valid;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @RestController
@@ -22,6 +27,8 @@ import java.util.stream.Collectors;
 public class ArticleController {
 
     private static final int MAX_SEARCH_QUERY_LENGTH = 200;
+    private static final long VIEW_COOLDOWN_MS = 5 * 60_000L;
+    private static final int MAX_TRACKED_VIEWS = 10_000;
 
     @Autowired
     private ArticleRepository articleRepository;
@@ -29,9 +36,39 @@ public class ArticleController {
     @Autowired
     private CategoryRepository categoryRepository;
 
+    @Value("${chat.trust-proxy-headers:false}")
+    private boolean trustProxyHeaders;
+
+    private final Map<String, Long> recentViews = new LinkedHashMap<>(256, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_TRACKED_VIEWS;
+        }
+    };
+
     private boolean isAuthenticatedAdmin() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         return auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken);
+    }
+
+    private boolean shouldIncrementView(HttpServletRequest request, String slug) {
+        String ip = ClientIpUtils.resolve(request, trustProxyHeaders);
+        String key = ip + "|" + slug;
+        long now = System.currentTimeMillis();
+        synchronized (recentViews) {
+            Long lastViewed = recentViews.get(key);
+            if (lastViewed != null && (now - lastViewed) < VIEW_COOLDOWN_MS) {
+                return false;
+            }
+            recentViews.put(key, now);
+            return true;
+        }
+    }
+
+    private String escapeLikeWildcards(String input) {
+        return input.replace("!", "!!")
+                .replace("%", "!%")
+                .replace("_", "!_");
     }
 
     // The frontend only sends {id} placeholders for categories, not full
@@ -48,6 +85,7 @@ public class ArticleController {
                 .collect(Collectors.toList());
         return categoryRepository.findAllById(ids);
     }
+
     @GetMapping("/search")
     public List<Article> searchArticles(@RequestParam String query) {
         if (query == null || query.isBlank()) {
@@ -57,10 +95,11 @@ public class ArticleController {
         if (trimmed.length() > MAX_SEARCH_QUERY_LENGTH) {
             trimmed = trimmed.substring(0, MAX_SEARCH_QUERY_LENGTH);
         }
+        String escaped = escapeLikeWildcards(trimmed);
         if (isAuthenticatedAdmin()) {
-            return articleRepository.findByTitleContainingIgnoreCaseOrContentContainingIgnoreCase(trimmed, trimmed);
+            return articleRepository.searchAllByQueryEscaped(escaped);
         }
-        return articleRepository.searchByStatusAndQuery(ArticleStatus.PUBLISHED, trimmed);
+        return articleRepository.searchByStatusAndQuery(ArticleStatus.PUBLISHED, escaped);
     }
 
     // GET all articles (public callers receive only PUBLISHED articles; authenticated admins see drafts too)
@@ -74,15 +113,17 @@ public class ArticleController {
 
     // GET one article by slug (unpublished drafts are hidden from unauthenticated callers)
     @GetMapping("/{slug}")
-    public ResponseEntity<Article> getArticleBySlug(@PathVariable String slug) {
+    public ResponseEntity<Article> getArticleBySlug(@PathVariable String slug, HttpServletRequest httpRequest) {
         var found = isAuthenticatedAdmin()
                 ? articleRepository.findBySlug(slug)
                 : articleRepository.findBySlugAndStatus(slug, ArticleStatus.PUBLISHED);
         return found
                 .map(article -> {
-                    long currentViews = article.getViews() != null ? article.getViews() : 0L;
-                    article.setViews(currentViews + 1); // increment view count
-                    articleRepository.save(article);
+                    if (shouldIncrementView(httpRequest, slug)) {
+                        long currentViews = article.getViews() != null ? article.getViews() : 0L;
+                        article.setViews(currentViews + 1);
+                        articleRepository.save(article);
+                    }
                     return ResponseEntity.ok(article);
                 })
                 .orElse(ResponseEntity.notFound().build());
@@ -91,6 +132,8 @@ public class ArticleController {
     // POST create a new article
     @PostMapping
     public Article createArticle(@Valid @RequestBody Article article) {
+        article.setId(null);
+        article.setViews(0L);
         article.setCategories(resolveCategories(article.getCategories()));
         return articleRepository.save(article);
     }
@@ -127,6 +170,4 @@ public class ArticleController {
         articleRepository.deleteById(id);
         return ResponseEntity.noContent().build();
     }
-
-
 }

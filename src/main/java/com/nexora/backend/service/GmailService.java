@@ -1,6 +1,7 @@
 package com.nexora.backend.service;
 
 import com.google.api.client.auth.oauth2.TokenResponseException;
+import com.google.api.client.http.UrlEncodedContent;
 import com.google.api.client.googleapis.auth.oauth2.GoogleAuthorizationCodeFlow;
 import com.google.api.client.googleapis.auth.oauth2.GoogleAuthorizationCodeTokenRequest;
 import com.google.api.client.googleapis.auth.oauth2.GoogleTokenResponse;
@@ -24,15 +25,26 @@ import com.nexora.backend.repository.NewsItemRepository;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @Service
 public class GmailService {
 
+    private static final Logger log = LoggerFactory.getLogger(GmailService.class);
+    private static final Pattern SAFE_SENDER_PATTERN =
+            Pattern.compile("^(?:[A-Za-z0-9._%+-]{1,64})?@[A-Za-z0-9.-]{1,120}\\.[A-Za-z]{2,24}$");
+    private static final int MAX_SENDERS_FILTER = 25;
+    private static final long MAX_FETCH_MESSAGES = 25L;
     private static final long SINGLE_ROW_ID = 1L;
     private static final int INITIAL_SYNC_MAX_RESULTS = 50;
     private static final int PREVIEW_MAX_LENGTH = 200;
@@ -85,13 +97,13 @@ public class GmailService {
         connectionRepository.save(conn);
 
         String authUrl = "https://accounts.google.com/o/oauth2/v2/auth"
-                + "?client_id=" + clientId
-                + "&redirect_uri=" + redirectUri
+                + "?client_id=" + urlEncode(clientId)
+                + "&redirect_uri=" + urlEncode(redirectUri)
                 + "&response_type=code"
-                + "&scope=" + GmailScopes.GMAIL_READONLY
+                + "&scope=" + urlEncode(GmailScopes.GMAIL_READONLY)
                 + "&access_type=offline"
                 + "&prompt=consent"
-                + "&state=" + state;
+                + "&state=" + urlEncode(state);
 
         return new GmailAuthUrlResponse(authUrl);
     }
@@ -99,10 +111,17 @@ public class GmailService {
     // ─── OAuth Callback ──────────────────────────────────────────────────
 
     public boolean handleCallback(String code, String state) {
+        if (code == null || code.isBlank() || state == null || state.isBlank()) {
+            return false;
+        }
         GmailConnection conn = connectionRepository.findById(SINGLE_ROW_ID).orElse(null);
         if (conn == null || conn.getOauthState() == null || !conn.getOauthState().equals(state)) {
             return false;
         }
+
+        // Consume the OAuth state unconditionally so a matched state token can never be replayed.
+        conn.setOauthState(null);
+        connectionRepository.save(conn);
 
         try {
             HttpTransport transport = GoogleNetHttpTransport.newTrustedTransport();
@@ -128,11 +147,11 @@ public class GmailService {
             conn.setEncryptedRefreshToken(encryptionService.encrypt(refreshToken));
             conn.setTokenExpiry(Instant.now().plusSeconds(expiresInSeconds != null ? expiresInSeconds : 3600));
             conn.setHistoryId(profile.getHistoryId());
-            conn.setOauthState(null); 
             connectionRepository.save(conn);
 
             return true;
         } catch (Exception e) {
+            log.warn("Gmail OAuth callback exchange failed: {}", e.getMessage());
             return false;
         }
     }
@@ -147,9 +166,8 @@ public class GmailService {
                     HttpTransport transport = GoogleNetHttpTransport.newTrustedTransport();
                     transport.createRequestFactory()
                             .buildPostRequest(
-                                    new com.google.api.client.http.GenericUrl(
-                                            "https://oauth2.googleapis.com/revoke?token=" + accessToken),
-                                    null)
+                                    new com.google.api.client.http.GenericUrl("https://oauth2.googleapis.com/revoke"),
+                                    new UrlEncodedContent(Map.of("token", accessToken)))
                             .execute();
                 }
             } catch (Exception ignored) {
@@ -167,8 +185,11 @@ public class GmailService {
 
             // Load credentials from the bundled credentials.json (same as prototype)
             java.io.InputStream in = GmailService.class.getResourceAsStream("/credentials.json");
+            if (in == null) {
+                throw new IllegalStateException("Gmail credentials.json is not available.");
+            }
             com.google.api.client.googleapis.auth.oauth2.GoogleClientSecrets clientSecrets =
-                    com.google.api.client.googleapis.auth.oauth2.GoogleClientSecrets.load(JSON_FACTORY, new java.io.InputStreamReader(in));
+                    com.google.api.client.googleapis.auth.oauth2.GoogleClientSecrets.load(JSON_FACTORY, new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
 
             GoogleAuthorizationCodeFlow flow = new GoogleAuthorizationCodeFlow.Builder(
                     transport, JSON_FACTORY, clientSecrets,
@@ -179,21 +200,22 @@ public class GmailService {
 
             Credential credential = flow.loadCredential("user");
             if (credential == null) {
-                throw new RuntimeException("Gmail tokens not found in 'tokens' folder.");
+                throw new IllegalStateException("Gmail tokens not found in 'tokens' folder.");
             }
 
             Gmail service = new Gmail.Builder(transport, JSON_FACTORY, credential)
                     .setApplicationName("Nexora")
                     .build();
 
-            String query = "";
-            if (senders != null && !senders.isEmpty()) {
-                query = "from:(" + String.join(" OR ", senders) + ")";
-            } else {
-                query = "from:(@openai.com OR @techcrunch.com)";
-            }
+            List<String> validSenders = sanitizeSenders(senders);
+            String query = validSenders.isEmpty()
+                    ? "from:(@openai.com OR @techcrunch.com)"
+                    : "from:(" + String.join(" OR ", validSenders) + ")";
 
-            ListMessagesResponse response = service.users().messages().list("me").setQ(query).execute();
+            ListMessagesResponse response = service.users().messages().list("me")
+                    .setQ(query)
+                    .setMaxResults(MAX_FETCH_MESSAGES)
+                    .execute();
             List<Message> messages = response.getMessages();
 
             if (messages != null) {
@@ -227,12 +249,34 @@ public class GmailService {
                 emailList.add(emptyInfo);
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            log.warn("Failed to fetch Gmail news emails: {}", e.getMessage());
             Map<String, String> errorInfo = new HashMap<>();
-            errorInfo.put("error", "Error fetching emails: " + e.getMessage());
+            errorInfo.put("error", "Unable to fetch emails right now.");
             emailList.add(errorInfo);
         }
         return emailList;
+    }
+
+    static List<String> sanitizeSenders(List<String> senders) {
+        if (senders == null || senders.isEmpty()) {
+            return List.of();
+        }
+        List<String> valid = new ArrayList<>();
+        for (String sender : senders) {
+            if (sender == null) continue;
+            String trimmed = sender.trim();
+            if (SAFE_SENDER_PATTERN.matcher(trimmed).matches()) {
+                valid.add(trimmed);
+                if (valid.size() >= MAX_SENDERS_FILTER) {
+                    break;
+                }
+            }
+        }
+        return valid;
+    }
+
+    private String urlEncode(String value) {
+        return URLEncoder.encode(value != null ? value : "", StandardCharsets.UTF_8);
     }
 
     // ─── Sync ────────────────────────────────────────────────────────────
@@ -502,16 +546,27 @@ public class GmailService {
                     href = link.attr("href");
                 }
                 if (href != null && !href.isBlank()
-                        && href.startsWith("http")
-                        && !href.contains("unsubscribe")
-                        && !href.contains("mailto:")
-                        && !href.contains("list-unsubscribe")) {
+                        && isSafeHttpUri(href)
+                        && !href.toLowerCase(Locale.ROOT).contains("unsubscribe")) {
                     return href;
                 }
             }
         } catch (Exception ignored) {
         }
         return null;
+    }
+
+    private boolean isSafeHttpUri(String rawUrl) {
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            String scheme = uri.getScheme();
+            return scheme != null
+                    && (scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))
+                    && uri.getHost() != null
+                    && !uri.getHost().isBlank();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private String parseSenderName(String from) {

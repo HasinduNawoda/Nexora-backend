@@ -5,13 +5,16 @@ import com.nexora.backend.dto.LoginResponse;
 import com.nexora.backend.repository.AdminRepository;
 import com.nexora.backend.security.ClientIpUtils;
 import com.nexora.backend.security.JwtUtil;
+import com.nexora.backend.security.TokenRevocationService;
 import com.nexora.backend.service.LoginSecurityService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -30,6 +33,7 @@ public class AuthController {
     private final AdminRepository adminRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
+    private final TokenRevocationService tokenRevocationService;
     private final LoginSecurityService loginSecurityService;
     private final boolean trustProxyHeaders;
 
@@ -37,11 +41,13 @@ public class AuthController {
             AdminRepository adminRepository,
             PasswordEncoder passwordEncoder,
             JwtUtil jwtUtil,
+            TokenRevocationService tokenRevocationService,
             LoginSecurityService loginSecurityService,
             @Value("${chat.trust-proxy-headers:false}") boolean trustProxyHeaders) {
         this.adminRepository = adminRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtUtil = jwtUtil;
+        this.tokenRevocationService = tokenRevocationService;
         this.loginSecurityService = loginSecurityService;
         this.trustProxyHeaders = trustProxyHeaders;
     }
@@ -81,5 +87,29 @@ public class AuthController {
         loginSecurityService.recordFailedAttempt(clientIp, username);
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(Map.of("error", "Invalid username or password"));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(HttpServletRequest httpRequest) {
+        String authHeader = httpRequest.getHeader("Authorization");
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            String token = authHeader.substring(7);
+            long expMs = 0L;
+            try {
+                expMs = jwtUtil.extractExpirationMillis(token);
+            } catch (Exception ignored) {
+                // Still revoke with default TTL if expiration cannot be parsed
+            }
+            tokenRevocationService.revoke(token, expMs);
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/me")
+    public ResponseEntity<Map<String, String>> me(Authentication authentication) {
+        if (authentication == null || authentication.getName() == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Unauthorized"));
+        }
+        return ResponseEntity.ok(Map.of("username", authentication.getName()));
     }
 }

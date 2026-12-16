@@ -14,11 +14,15 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Service
 public class NewsService {
+
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_FILTER_LENGTH = 200;
 
     private final NewsItemRepository newsItemRepository;
 
@@ -28,8 +32,11 @@ public class NewsService {
 
     public NewsPageResponse getNewsItems(String query, String source, String category,
                                          Boolean read, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
+
         Specification<NewsItem> spec = buildSpecification(query, source, category, read);
-        PageRequest pageRequest = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "receivedAt"));
+        PageRequest pageRequest = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "receivedAt"));
 
         Page<NewsItem> resultPage = newsItemRepository.findAll(spec, pageRequest);
 
@@ -47,7 +54,6 @@ public class NewsService {
         }
 
         NewsItem item = opt.get();
-        // Mark as read when viewing
         if (!item.isRead()) {
             item.setRead(true);
             newsItemRepository.save(item);
@@ -84,21 +90,24 @@ public class NewsService {
         return (root, criteriaQuery, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
-            if (query != null && !query.isBlank()) {
-                String pattern = "%" + query.toLowerCase() + "%";
+            String safeQuery = truncate(query);
+            if (safeQuery != null) {
+                String pattern = "%" + escapeLike(safeQuery.toLowerCase(Locale.ROOT)) + "%";
                 predicates.add(cb.or(
-                        cb.like(cb.lower(root.get("title")), pattern),
-                        cb.like(cb.lower(root.get("preview")), pattern),
-                        cb.like(cb.lower(root.get("source")), pattern)
+                        cb.like(cb.lower(root.get("title")), pattern, '!'),
+                        cb.like(cb.lower(root.get("preview")), pattern, '!'),
+                        cb.like(cb.lower(root.get("source")), pattern, '!')
                 ));
             }
 
-            if (source != null && !source.isBlank()) {
-                predicates.add(cb.equal(cb.lower(root.get("source")), source.toLowerCase()));
+            String safeSource = truncate(source);
+            if (safeSource != null) {
+                predicates.add(cb.equal(cb.lower(root.get("source")), safeSource.toLowerCase(Locale.ROOT)));
             }
 
-            if (category != null && !category.isBlank()) {
-                predicates.add(cb.equal(cb.lower(root.get("category")), category.toLowerCase()));
+            String safeCategory = truncate(category);
+            if (safeCategory != null) {
+                predicates.add(cb.equal(cb.lower(root.get("category")), safeCategory.toLowerCase(Locale.ROOT)));
             }
 
             if (read != null) {
@@ -107,6 +116,20 @@ public class NewsService {
 
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+    }
+
+    private String truncate(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() > MAX_FILTER_LENGTH ? trimmed.substring(0, MAX_FILTER_LENGTH) : trimmed;
+    }
+
+    private String escapeLike(String input) {
+        return input.replace("!", "!!")
+                .replace("%", "!%")
+                .replace("_", "!_");
     }
 
     private NewsItemResponse toResponse(NewsItem item) {

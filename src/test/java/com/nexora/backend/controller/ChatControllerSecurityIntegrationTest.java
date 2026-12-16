@@ -9,6 +9,7 @@ import com.nexora.backend.exception.GlobalExceptionHandler;
 import com.nexora.backend.repository.ArticleRepository;
 import com.nexora.backend.security.JwtFilter;
 import com.nexora.backend.security.JwtUtil;
+import com.nexora.backend.security.TokenRevocationService;
 import com.nexora.backend.service.ChatRateLimiter;
 import com.nexora.backend.service.ChatService;
 import com.sun.net.httpserver.HttpServer;
@@ -48,6 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({
         SecurityConfig.class,
         JwtFilter.class,
+        TokenRevocationService.class,
         GlobalExceptionHandler.class,
         ChatRateLimiter.class,
         ChatService.class
